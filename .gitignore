@@ -1,0 +1,38 @@
+# Incluir somente as fontes do aplicativo e os arquivos necessários para usá-lo.
+*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/requirements.txt
+!/Whisper Project.py
+!/icon.ico
+!/studio/
+!/studio/**/
+!/studio/**/*.py
+
+# Dados locais e sessões. Aplicar também dentro da árvore de fontes.
+*[Cc][Oo][Oo][Kk][Ii][Ee]*
+.env*
+*.json
+*.sqlite*
+*.db
+*.pem
+*.key
+*.pfx
+*.log
+*.html
+*.htm
+
+# Uso local
+/Artefatos/
+backup/
+tests/
+test/
+test_*.py
+*_test.py
+__pycache__/
+.venv/
+.vscode/
+.idea/
+dist/
+build/
