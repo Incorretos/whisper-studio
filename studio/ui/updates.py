@@ -1,3 +1,6 @@
+import sys
+import time
+from studio.engine import release
 from studio.engine.components import check_media, ensure_voice, update_media, voice_info
 from studio.engine.jobs import update_downloader
 from .style import GREEN, INK, MID
@@ -9,6 +12,15 @@ class Updates:
         self.check_button = button("Verificar versões", self.check_versions, "refresh")
         col = self.page("updates", "Atualizações", self.check_button)
         self.versions_checked = False
+        self.release_info = None
+        self.release_pending = False
+        self.release_btn = button("Verificar", self.app_action, "refresh")
+        self.release_note = label("Consulte as versões estáveis do projeto.", 13, MID, wrap=True)
+        card, box = panel("box", 9, 20)
+        box.addLayout(row(symbol("mark", GREEN, 21), label("Whisper Studio  " + release.VERSION, 17, INK, True), 1, self.release_btn))
+        box.addWidget(self.release_note)
+        box.addWidget(self.setting_check("app_check", "Verificar novas versões automaticamente", True))
+        col.addWidget(card)
         self.install_yt = button("Atualizar yt-dlp", self.update_yt, "refresh")
         self.install_media = button("Atualizar FFmpeg", self.update_ff, "refresh")
         self.install_voice = button("Instalar motor", self.update_voice, "download")
@@ -34,6 +46,60 @@ class Updates:
         col.addStretch()
         self.sync_voice_label()
 
+    def auto_check(self):
+        if (getattr(sys, "frozen", False) and self.cfg.get("app_check", True)
+                and time.time() - self.cfg.get("last_app_check", 0) >= 86400):
+            self.check_release(True)
+
+    def check_release(self, silent=False):
+        if self.release_pending or "update" in self.busy:
+            return
+        self.release_pending = True
+        self.release_btn.setEnabled(False)
+        self.release_note.setText("Consultando versões…")
+        def result(key, data):
+            self.release_pending = False
+            self.release_btn.setEnabled("update" not in self.busy)
+            if key != "done":
+                self.release_note.setText("Não foi possível verificar a versão. Tente novamente mais tarde.")
+                return
+            self.pref("last_app_check", time.time())
+            self.release_info = data
+            if data:
+                self.release_note.setText("Nova versão disponível · " + data["version"])
+                self.release_btn.setText("  Atualizar")
+                if silent:
+                    self.toast("Há uma nova versão do Whisper Studio em Atualizações.")
+            else:
+                self.release_note.setText("Nenhuma versão mais recente publicada.")
+                self.release_btn.setText("  Verificar")
+        self.tasks.submit(lambda *_: release.latest(), result)
+
+    def app_action(self):
+        if not self.release_info:
+            self.check_release()
+            return
+        if not getattr(sys, "frozen", False):
+            self.toast("Use a versão executável para instalar a atualização.")
+            return
+        if self.busy:
+            self.toast("Aguarde o fim das tarefas para reiniciar.", True)
+            return
+        from .widgets import confirm
+        info = self.release_info
+        if not confirm(self, "Atualizar para " + info["version"] + "?", "Após a verificação, o aplicativo será reiniciado. A versão anterior ficará guardada.", "Atualizar"):
+            return
+        self.update_component("Atualizando o programa", lambda c,s: release.prepare(c,s,info),
+                              "Versão verificada.", self.restart_updated)
+
+    def restart_updated(self, stage):
+        try:
+            release.install(stage)
+        except (OSError, ValueError) as exc:
+            self.toast(exc, True)
+            return
+        self.exit_app()
+
     def sync_voice_label(self):
         current = voice_info()
         self.voice_note()
@@ -57,6 +123,7 @@ class Updates:
         if "update" in self.busy or not self.check_button.isEnabled():
             return
         self.versions_checked = True
+        self.check_release()
         self.check_button.setEnabled(False)
         self.sync_voice_label()
         for key in ("yt", "ff"):
@@ -87,11 +154,11 @@ class Updates:
         self.update_component("Whisper e PyTorch", lambda c, send: ensure_voice(c, send, device, update=True),
                               "Motor de transcrição instalado e verificado.")
 
-    def update_component(self, title, work, success):
+    def update_component(self, title, work, success, after=None):
         if self.busy:
             self.toast("Aguarde as tarefas em andamento terminarem.", True)
             return
-        buttons = (self.install_yt, self.install_voice, self.install_media, self.check_button, self.voice_kind)
+        buttons = (self.install_yt, self.install_voice, self.install_media, self.check_button, self.voice_kind, self.release_btn)
         for btn in buttons:
             btn.setEnabled(False)
         self.update_bar.start(title)
@@ -107,6 +174,9 @@ class Updates:
             for btn in buttons:
                 btn.setEnabled(True)
             if key == "done":
+                if after:
+                    after(data)
+                    return
                 self.toast(success)
                 self.sync_voice_label()
                 self.check_versions()

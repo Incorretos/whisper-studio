@@ -74,11 +74,25 @@ class Store:
     def add(self, path, url=""):
         p = Path(path)
         self.entries = [e for e in self.entries if Path(e.get("filepath", "")) != p]
+        if str(p) in self.cfg.get("hidden", []):
+            self.cfg["hidden"].remove(str(p))
+            self.commit()
         self.entries.insert(0, dict(filepath=str(p), filename=p.name, type=p.suffix[1:].upper(),
                                     status="Sucesso", date=time.strftime("%Y-%m-%d %H:%M:%S"), url=url))
         save(self.log, self.entries)
 
+    def renamed(self, old, new):
+        for e in self.entries:
+            if Path(e.get("filepath", "")) == old:
+                e.update(filepath=str(new), filename=new.name)
+        save(self.log, self.entries)
+        for values in [self.cfg.get("favorites", []), *self.cfg.get("collections", {}).values()]:
+            values[:] = [str(new) if Path(v) == old else v for v in values]
+        self.commit()
+
     def forget(self, paths):
+        for values in [self.cfg.get("favorites", []), *self.cfg.get("collections", {}).values()]:
+            values[:] = [v for v in values if Path(v) not in paths]
         self.entries = [e for e in self.entries if Path(e.get("filepath", "")) not in paths]
         save(self.log, self.entries)
         self.cfg["hidden"] = list(set(self.cfg.get("hidden", [])) | {str(p) for p in paths})
@@ -105,6 +119,17 @@ class Item:
     def detail(self):
         amount = f"{self.size / 1048576:.1f} MB" if self.size >= 1048576 else f"{self.size / 1024:.0f} KB"
         return f"{self.path.suffix[1:].upper()}  ·  {amount.replace('.', ',')}" if self.size else "Arquivo ausente"
+
+
+def last_saved_in(folder, entries):
+    """Store.add keeps the most recent saves first, across all destinations."""
+    for entry in entries:
+        if entry.get("status") != "Sucesso" or not entry.get("filepath"):
+            continue
+        path = Path(entry["filepath"])
+        if path.parent == folder and path.suffix[1:].lower() in MEDIA and path.is_file():
+            return path
+    return None
 
 
 def scan(folder, entries, hidden):

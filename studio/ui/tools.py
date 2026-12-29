@@ -229,6 +229,7 @@ class Tools:
         box.addLayout(row(symbol("folder"), (self.setting_path, 1), button("Alterar pasta", self.change_folder)))
         box.addLayout(row(button("Mostrar arquivos ocultos da pasta", self.restore, "refresh", "link"), 1))
         col.addWidget(w)
+        self.desktop_settings(col)
         w, box = panel()
         box.addWidget(label("Sessão do navegador", 17, INK, True))
         box.addWidget(label("Para sites que exigem login, use a sessão do seu navegador ou um arquivo local de cookies.", 14, MID, wrap=True))
@@ -273,12 +274,15 @@ class Tools:
         box.addWidget(label("Atalhos", 18, INK, True))
         for hotkey, title in [("Ctrl + V", "Baixar direto no campo de link"), ("Ctrl + Shift + V", "Ver a prévia antes de baixar"),
                               ("Ctrl + L", "Focar o campo de link"), ("Ctrl + J", "Abrir a biblioteca"),
+                              ("Ctrl + clique / Shift + clique", "Selecionar vários arquivos"), ("Ctrl + C / F2", "Copiar o arquivo ou renomear"),
                               ("F5", "Atualizar os arquivos da biblioteca"), ("Espaço  /  F", "Pausar ou ampliar o player")]:
             box.addLayout(row(label(title, 14, MID), 1, label(hotkey, 13, GREEN, True)))
         col.addWidget(w)
         w, box = panel()
         for title, message in [
-            ("Como preparar vários downloads?", "Em Fila, copie um link por linha e use Colar na fila. Cada item guarda o formato, a qualidade e a pasta escolhidos em Baixar."),
+            ("Como preparar vários downloads?", "Em Atividades, copie um link por linha e use Colar na fila. Cada item guarda o formato, a qualidade e a pasta escolhidos em Baixar."),
+            ("Como separar os favoritos?", "Passe o mouse sobre a capa e clique na estrela. Na Biblioteca, use a estrela para filtrar. No menu de cada mídia, escolha Coleções."),
+            ("Como retomar um download?", "Em Atividades, escolha Iniciar fila para os links interrompidos. O reaproveitamento das partes depende do site. Use Repetir falhas para os links com erro."),
             ("Onde estão as mídias anteriores?", "A biblioteca reúne o histórico e os arquivos da pasta atual. Use o filtro Ausentes para consultar links de arquivos movidos."),
             ("Como exportar legendas?", "Em Transcrever, escolha o idioma da fala e clique em Transcrever. Exporte em SRT ou VTT com os tempos originais, ou em TXT para salvar o texto editado.")]:
             box.addWidget(label(title, 15, INK, True))

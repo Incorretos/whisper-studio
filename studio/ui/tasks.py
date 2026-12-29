@@ -33,7 +33,7 @@ class Tasks(QObject):
         self.active = {}
         self.sequence = 0
         self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(4)
+        self.pool.setMaxThreadCount(8)
         self.images = QThreadPool(self)
         self.images.setMaxThreadCount(2)
         self.received.connect(self.receive, Qt.QueuedConnection)

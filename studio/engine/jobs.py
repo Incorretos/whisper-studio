@@ -1,6 +1,7 @@
 """Downloads and conversions. Each job owns a temporary directory and a frozen options snapshot."""
 import json
 import re
+import time
 import shutil
 import tempfile
 import urllib.request
@@ -8,6 +9,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from http.client import IncompleteRead
 
+from .catalog import clean_stem, move_unique, private_url
+from .transfer import workspace
 from .process import tool
 from .covers import probe
 from .library import MEDIA, FORMATS, AUDIO_FORMATS, DATA
@@ -28,16 +31,7 @@ def is_source(text):
     return text.lstrip("\ufeff \t\r\n").lower().startswith(("<!doctype", "<html", "<script"))
 
 
-def unique(folder, name):
-    path = folder / name
-    n = 2
-    while path.exists():
-        path = folder / f"{Path(name).stem} ({n}){Path(name).suffix}"
-        n += 1
-    return path
-
-
-def convert_file(control, publish, source, fmt, folder, prefix=""):
+def convert_file(control, publish, source, fmt, folder, prefix="", stem=None):
     ext, args = FORMATS[fmt]
     folder.mkdir(parents=True, exist_ok=True)
     duration, width, _ = probe(source)
@@ -59,9 +53,7 @@ def convert_file(control, publish, source, fmt, folder, prefix=""):
                    "-nostats", *args.split(), "-threads", "4", output]
         if control.run(command, parse) or not output.is_file():
             raise RuntimeError(" ".join(errors[:3]) or "Não foi possível converter o arquivo.")
-        final = unique(folder, source.stem + "." + ext)
-        output.rename(final)
-        return final
+        return move_unique(output, folder, (stem or source.stem) + "." + ext)
 
 
 def convert_many(control, publish, files, fmt, folder):
@@ -79,7 +71,9 @@ def convert_many(control, publish, files, fmt, folder):
 
 def base_args(options):
     args = [tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-colors", "--encoding", "utf-8",
-            "--socket-timeout", "18", "--retries", "3", "--ffmpeg-location", str(Path(tool("ffmpeg")).parent)]
+            "--socket-timeout", "18", "--retries", str(options.get("retries", 3)), "--ffmpeg-location", str(Path(tool("ffmpeg")).parent)]
+    if options.get("speed_limit"):
+        args += ["--limit-rate", str(int(options["speed_limit"])) + "K"]
     login = options.get("browser_login", "")
     if login in ("firefox", "chrome", "edge", "brave", "opera"):
         args.extend(["--cookies-from-browser", login])
@@ -155,8 +149,7 @@ def download(control, publish, source, options):
     fmt = options["download_format"]
     publish("progress", ("Conectando…", -1))
     code, errors = 0, []
-    with tempfile.TemporaryDirectory(dir=folder, prefix=".whisper-") as temp:
-        tmp = Path(temp)
+    with workspace(options) as tmp:
         if isinstance(source, Path) or is_source(source):
             file, url = facebook(control, publish, source, tmp)
             files = [file]
@@ -164,9 +157,9 @@ def download(control, publish, source, options):
             if not is_url(source):
                 raise ValueError("Use um endereço que comece com http ou https.")
             files = []
-            url = source if not (urlsplit(source).hostname or "").endswith(".fbcdn.net") else ""
+            url = "" if private_url(source) else source
             args = base_args(options) + [
-                "--newline", "--progress", "--windows-filenames", "--no-simulate",
+                "--newline", "--continue", "--progress", "--windows-filenames", "--no-simulate",
                 "--output-na-placeholder", "null", "--print", "before_dl:INFO:%(title)j|%(thumbnail)j",
                 "--print", "after_move:FILE:%(filepath)j",
                 "--progress-template", "download:PROG:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
@@ -210,16 +203,21 @@ def download(control, publish, source, options):
                 raise RuntimeError(helpful(errors[-1] if errors else "Nenhum arquivo de mídia encontrado."))
         for file in dict.fromkeys(files):
             control.check()
+            stem = file.stem
+            if options.get("clean_names", True):
+                if isinstance(source, Path) or is_source(source):
+                    stem = time.strftime("Facebook %Y-%m-%d %H-%M-%S")
+                else:
+                    stem = clean_stem(stem)
             if fmt == "Original":
-                final = unique(folder, file.name)
-                file.rename(final)
+                final = move_unique(file, folder, stem + file.suffix)
             else:
-                final = convert_file(control, publish, file, fmt, folder)
+                final = convert_file(control, publish, file, fmt, folder, stem=stem)
             publish("saved", (final, url))
             for sub in tmp.glob("*.srt"):
                 if sub.name.startswith(file.stem + "."):
                     fix_youtube_rolling_subtitles(sub)
-                    sub.rename(unique(folder, final.stem + sub.name[len(file.stem):]))
+                    move_unique(sub, folder, final.stem + sub.name[len(file.stem):])
         if code:
             raise RuntimeError(helpful(errors[-1] if errors else "Parte da lista não pôde ser baixada."))
 

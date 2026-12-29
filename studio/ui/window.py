@@ -1,35 +1,38 @@
-import os
 import sys
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QSize, QUrl
+from PySide6.QtCore import Qt, QTimer, QSize, QUrl, QEvent
 from PySide6.QtGui import QShortcut, QKeySequence, QIcon, QCursor, QDesktopServices
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QStackedWidget, QScrollArea,
     QButtonGroup, QFileDialog, QMenu, QFrame, QLineEdit, QLabel, QSizePolicy)
-from studio.engine.library import Store, RESOURCES, scan, save, read, MEDIA
+from studio.engine.library import Store, RESOURCES, scan, save, read, last_saved_in
 from studio.engine.covers import prune
+from .explorer import select_file
 from .style import GREEN, MID, WHITE, INK, MINT, MUTED, QSS, icon
 from .widgets import (layout, row, panel, button, label, symbol, confirm, Choice,
                       Ellipsis, segment, Progress)
 from .media import MediaGrid, Player, CoverCache
 from .tasks import Tasks
 from .downloads import Downloads
+from .activities import Activities
+from .desktop import Desktop
+from .catalog import Catalog
 from .tools import Tools
 from .updates import Updates
 
 
-class Window(Downloads, Tools, Updates, QMainWindow):
+class Window(Downloads, Activities, Desktop, Catalog, Tools, Updates, QMainWindow):
     def __init__(self, store=None):
         super().__init__()
         self.store = store or Store()
         self.cfg = self.store.cfg
         self.tasks = Tasks(self)
         self.covers = CoverCache(self.tasks, self.store.cache)
+        self.catalog_init()
         self.items = []
         self.refresh_token = 0
+        self.refresh_delay = QTimer(self, interval=180, singleShot=True)
+        self.refresh_delay.timeout.connect(self.refresh)
         self.busy = {}
-        self.queue = read(self.store.queue, [])
-        self.draining = False
-        self.current = None
         self.preview_run = None
         self.setWindowTitle("Whisper Studio")
         self.setWindowIcon(QIcon(str(RESOURCES / "icon.ico")))
@@ -53,6 +56,12 @@ class Window(Downloads, Tools, Updates, QMainWindow):
         self.notice, body = panel("banner", 10, (15, 8, 10, 8), False)
         self.message = label("", 13, INK, True, True)
         body.addWidget(self.message, 1)
+        self.duplicate_actions = QWidget()
+        actions = layout(self.duplicate_actions, 4, 0, False)
+        actions.addWidget(button("Abrir pasta", lambda: self.open_folder(self.duplicate_path), kind="link", height=31))
+        actions.addWidget(button("Baixar de novo", self.repeat_download, kind="main", height=31))
+        self.duplicate_actions.hide()
+        body.addWidget(self.duplicate_actions)
         body.addWidget(button("", self.notice_slot.hide, "close", "quiet", "Fechar aviso", 28))
         notice.addWidget(self.notice)
         self.notice_slot.hide()
@@ -76,6 +85,8 @@ class Window(Downloads, Tools, Updates, QMainWindow):
         self.updates_page()
         self.settings_page()
         self.help_page()
+        self.connect_desktop()
+        QTimer.singleShot(4500, self, self.auto_check)
         self.go("home")
         self.show_queue()
         for key, fn in (("Ctrl+Shift+V", self.quick_preview), ("Ctrl+L", self.focus_link),
@@ -101,7 +112,7 @@ class Window(Downloads, Tools, Updates, QMainWindow):
         box.addLayout(top)
         self.nav_group = QButtonGroup(self)
         for key, name, glyph in [
-            ("", "PRINCIPAL", ""), ("home", "Baixar", "download"), ("queue", "Fila", "queue"),
+            ("", "PRINCIPAL", ""), ("home", "Baixar", "download"), ("queue", "Atividades", "queue"),
             ("library", "Biblioteca", "library"), ("", "FERRAMENTAS", ""),
             ("conversion", "Converter", "convert"), ("speech", "Transcrever", "voice"),
             ("facebook", "Facebook", "facebook"), ("", "", ""),
@@ -149,6 +160,7 @@ class Window(Downloads, Tools, Updates, QMainWindow):
         self.nav[key].setChecked(True)
         self.stack.setCurrentWidget(self.pages[key])
         self.page_key = key
+        self.foot.setVisible(bool(self.running) and key != "queue")
         if key == "home":
             self.link.setFocus()
         elif key == "library":
@@ -156,6 +168,7 @@ class Window(Downloads, Tools, Updates, QMainWindow):
             self.refresh()
         elif key == "queue":
             self.queue_input.setFocus()
+            self.show_queue(False)
         elif key == "updates":
             self.sync_voice_label()
             if not self.versions_checked:
@@ -173,7 +186,12 @@ class Window(Downloads, Tools, Updates, QMainWindow):
             return True
         return False
 
+    def repeat_download(self):
+        self.notice_slot.hide()
+        self.duplicate_again()
+
     def toast(self, text, error=False):
+        self.duplicate_actions.hide()
         self.notice.setObjectName("error" if error else "banner")
         self.notice.style().unpolish(self.notice)
         self.notice.style().polish(self.notice)
@@ -199,18 +217,41 @@ class Window(Downloads, Tools, Updates, QMainWindow):
 
     def folder_menu(self):
         menu = QMenu(self)
-        menu.addAction(icon("folder"), "Abrir pasta", self.open_folder)
+        menu.addAction(icon("folder"), "Abrir pasta", lambda: self.open_folder())
         menu.addAction(icon("convert"), "Alterar pasta…", self.change_folder)
         menu.exec(QCursor.pos())
         menu.deleteLater()
 
-    def open_folder(self):
-        path = Path(self.cfg["download_path"])
-        try:
-            path.mkdir(parents=True, exist_ok=True)
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
-        except OSError as e:
-            self.toast(e, True)
+    def open_folder(self, file=None):
+        folder = file.parent if file is not None else Path(self.cfg["download_path"])
+        entries = self.store.entries
+
+        def locate(*_):
+            if file is None:
+                folder.mkdir(parents=True, exist_ok=True)
+                target = last_saved_in(folder, entries)
+            elif file.is_file():
+                target = file
+            else:
+                raise FileNotFoundError("Arquivo movido ou excluído. Atualizando a biblioteca.")
+            if target is not None and sys.platform == "win32":
+                try:
+                    select_file(target)
+                    return True
+                except OSError:
+                    return False
+
+        def finished(key, selected):
+            if key == "error":
+                self.toast(selected, True)
+                self.refresh()
+            elif key == "done" and not selected:
+                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                    self.toast("Não foi possível abrir a pasta.", True)
+                elif selected is False:
+                    self.toast("O Explorador abriu a pasta, mas não conseguiu selecionar o arquivo.", True)
+
+        self.tasks.submit(locate, finished)
 
     def change_folder(self):
         path = QFileDialog.getExistingDirectory(self, "Pasta de downloads", self.cfg["download_path"])
@@ -222,6 +263,7 @@ class Window(Downloads, Tools, Updates, QMainWindow):
             self.refresh()
 
     def refresh(self):
+        self.refresh_delay.stop()
         self.refresh_token += 1
         token = self.refresh_token
         data = self.cfg["download_path"], list(self.store.entries), list(self.cfg.get("hidden", []))
@@ -229,9 +271,14 @@ class Window(Downloads, Tools, Updates, QMainWindow):
         def finished(key, value):
             if key == "done" and self.refresh_token == token:
                 self.items = value
+                self.favorites = set(self.cfg.get("favorites", []))
+                self.history_source = None
+                self.ensure_index()
                 if not self.recent.isHidden():
                     self.recent.set_items([item for item in value if item.size])
                 self.filter_library()
+                if self.page_key == "queue" and self.queue_filter.currentIndex() == 3:
+                    self.show_queue(False)
         self.tasks.submit(lambda *_: scan(*data), finished)
 
     def library_page(self):
@@ -249,9 +296,9 @@ class Window(Downloads, Tools, Updates, QMainWindow):
         self.sort = Choice(["Mais recentes", "Mais antigos", "Nome", "Tamanho", "Ausentes"],
                            change=lambda _: self.filter_library(True))
         self.sort.setFixedWidth(155)
+        self.kind_tabs = tabs
         col.addLayout(row(tabs, (self.search, 1), self.sort))
-        self.total = label("", 13, MID, True)
-        col.addLayout(row(self.total, 1, button("Limpar histórico", self.clear_history, "trash", "quiet", height=31)))
+        self.catalog_controls(col)
         self.library = MediaGrid(self)
         col.addWidget(self.library)
         self.more = button("Mostrar mais", self.load_more, "down")
@@ -259,8 +306,9 @@ class Window(Downloads, Tools, Updates, QMainWindow):
         col.addStretch()
 
     def clear_history(self):
-        if confirm(self, "Limpar histórico?", "Os arquivos continuam no computador. Eles ficarão ocultos até você restaurá-los nas Preferências.", "Limpar"):
+        if confirm(self, "Limpar histórico?", "Os arquivos continuam no computador. Os favoritos, as associações a coleções e os registros da biblioteca serão removidos.", "Limpar"):
             self.store.forget({i.path for i in self.items})
+            self.clear_selection()
             self.refresh()
 
     def load_more(self):
@@ -284,12 +332,20 @@ class Window(Downloads, Tools, Updates, QMainWindow):
             visible.sort(key=lambda i: i.title.casefold())
         elif mode == 3:
             visible.sort(key=lambda i: -i.size)
+        visible = self.filtered_items(visible)
         n = len(visible)
         amount = sum(i.size for i in visible) / 1048576
         unit = f"{amount/1024:.2f} GB" if amount > 1024 else f"{amount:.1f} MB"
         self.total.setText(f"{n} {'arquivo' if n == 1 else 'arquivos'}" + (f"   ·   {unit}".replace(".", ",") if n else ""))
+        scope = self.filter_keys.get("collection") or ("Idênticos" if self.filter_keys.get("identical") else "")
+        if scope:
+            self.total.setText(scope + "  ·  " + self.total.value)
+        if self.index_job:
+            self.total.setText("Analisando arquivos…")
         if self.page_key == "library":
+            self.selection.intersection_update(i.path for i in visible[:self.library_limit])
             self.library.set_items(visible[:self.library_limit])
+            self.redraw_selection()
         self.more.setVisible(n > self.library_limit)
 
     def play(self, item):
@@ -303,27 +359,41 @@ class Window(Downloads, Tools, Updates, QMainWindow):
 
     def item_menu(self, item, pos=None):
         menu = QMenu(self)
+        group = self.group_for(item)
         if item.size:
-            menu.addAction(icon("play"), "Reproduzir", lambda: self.play(item))
-            menu.addAction(icon("folder"), "Abrir pasta", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(item.path.parent))))
-            menu.addAction(icon("convert"), "Converter", lambda: self.add_files([item.path]))
-            menu.addAction(icon("voice"), "Transcrever", lambda: self.set_speech(item.path))
+            menu.addAction(icon("copy"), "Copiar arquivo" if len(group)==1 else f"Copiar {len(group)} arquivos",
+                           lambda: self.copy_media(group))
+            if len(group) == 1:
+                menu.addAction(icon("play"), "Reproduzir", lambda: self.play(item))
+                menu.addAction(icon("folder"), "Abrir pasta", lambda: self.open_folder(item.path))
+                menu.addAction(icon("edit"), "Renomear…", lambda: self.rename_item(item))
             menu.addSeparator()
-        if item.url:
-            menu.addAction(icon("link"), "Copiar link", lambda: QApplication.clipboard().setText(item.url))
-        menu.addAction(icon("copy"), "Copiar nome", lambda: QApplication.clipboard().setText(item.path.name))
-        menu.addAction(icon("trash"), "Remover do histórico", lambda: self.forget(item))
+            starred = all(str(i.path) in self.favorites for i in group)
+            menu.addAction(icon("star"), "Remover dos favoritos" if starred else "Favoritar", lambda: self.toggle_star(group))
+            self.collection_actions(menu, group)
+            menu.addAction(icon("convert"), "Converter", lambda: self.add_files([i.path for i in group]))
+            if len(group)==1:
+                menu.addAction(icon("voice"), "Transcrever", lambda: self.set_speech(item.path))
+            menu.addSeparator()
+        if len(group) == 1:
+            if item.url:
+                menu.addAction(icon("link"), "Copiar link", lambda: QApplication.clipboard().setText(item.url))
+            menu.addAction(icon("copy"), "Copiar nome", lambda: QApplication.clipboard().setText(item.path.name))
+        menu.addAction(icon("close"), "Remover do histórico", lambda: self.forget(item))
+        if item.size:
+            menu.addAction(icon("trash"), "Mover para a Lixeira…", lambda: self.trash_media(group))
         menu.exec(pos or QCursor.pos())
         menu.deleteLater()
 
     def forget(self, item):
-        self.store.forget({item.path})
+        self.store.forget({i.path for i in self.group_for(item)})
+        self.clear_selection()
         self.refresh()
         self.toast("Removido do histórico. O arquivo continua na pasta.")
 
     def saved(self, info):
         self.store.add(*info)
-        self.refresh()
+        self.refresh_delay.start()
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -332,7 +402,8 @@ class Window(Downloads, Tools, Updates, QMainWindow):
     def dropEvent(self, event):
         local = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
         if not local:
-            self.submit_text(event.mimeData().text(), self.page_key == "queue")
+            urls = [u.toString() for u in event.mimeData().urls() if u.scheme() in ("http", "https")]
+            self.submit_text("\n".join(urls) or event.mimeData().text(), self.page_key == "queue")
         elif local[0].suffix.lower() in (".txt", ".html", ".htm"):
             self.submit_source(local[0])
         elif self.page_key == "speech":
@@ -341,16 +412,40 @@ class Window(Downloads, Tools, Updates, QMainWindow):
             self.add_files(local)
         event.acceptProposedAction()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "peek"):
+            compact = event.size().width() <= 1010
+            self.peek.setText("" if compact else "  Prévia")
+            self.peek.setFixedWidth(36 if compact else 78)
+            self.peek.setStyleSheet("padding:0;")
+
     def keyPressEvent(self, e):
+        if self.catalog_keys(e):
+            return
         if e.matches(QKeySequence.Paste) and self.page_key in ("home", "queue", "facebook"):
             self.submit_text(QApplication.clipboard().text(), self.page_key == "queue")
             return
         super().keyPressEvent(e)
 
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if (e.type() == QEvent.WindowStateChange and self.isMinimized()
+                and hasattr(self, "tray") and self.cfg.get("tray") and self.tray.isVisible()
+                and self.tray.isSystemTrayAvailable()):
+            self.hide()
+
     def closeEvent(self, e):
-        if self.busy and not confirm(self, "Cancelar tarefas e sair?", "As tarefas em andamento serão interrompidas. A fila de links fica salva.", "Sair"):
+        if not self.exiting and self.cfg.get("tray") and self.tray.isVisible() and self.tray.isSystemTrayAvailable():
+            e.ignore()
+            self.hide()
+            return
+        if self.busy and not confirm(self, "Interromper e sair?", "Os links comuns ficam na fila para retomar. Códigos de página e links temporários não são guardados.", "Sair"):
             e.ignore()
             return
+        self.save_jobs()
+        self.disconnect_desktop()
+        self.refresh_delay.stop()
         self.tasks.close()
         self.cfg.update(width=self.normalGeometry().width(), height=self.normalGeometry().height())
         self.store.commit()
@@ -359,13 +454,62 @@ class Window(Downloads, Tools, Updates, QMainWindow):
 
 def run():
     args = list(sys.argv)
-    if sys.platform == "win32":
+    diagnostics = "--self-test" in args
+    if diagnostics:
+        args += ["-platform", "offscreen"]
+    elif sys.platform == "win32":
         args += ["-platform", "windows:darkmode=0"]
     app = QApplication(args)
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     app.setStyle("Fusion")
     app.setStyleSheet(QSS)
     app.setApplicationName("Whisper Studio")
+    from studio.engine.release import VERSION
+    app.setApplicationVersion(VERSION)
+    if diagnostics:
+        import tempfile
+        from studio.engine.process import tool, HIDDEN
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp), Path(tmp))
+            store.cfg.update(download_path=tmp, app_check=False, hover=False)
+            window = Window(store)
+            window.show()
+            for page in ("home", "queue", "library", "settings", "conversion", "facebook", "help"):
+                window.go(page)
+                app.processEvents()
+                if window.stack.currentWidget() != window.pages[page] or window.grab().isNull():
+                    sys.exit(2)
+            if window.windowIcon().pixmap(32,32).isNull():
+                sys.exit(3)
+            for exe in ("ffmpeg", "ffprobe", "yt-dlp"):
+                result = subprocess.run([tool(exe), "--version" if exe=="yt-dlp" else "-version"],
+                    capture_output=True, timeout=30, creationflags=HIDDEN)
+                if result.returncode:
+                    sys.exit(4)
+            window.close()
+        return
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    import hashlib
+    from studio.engine.library import DATA
+    key = "WhisperStudio-" + hashlib.sha256(str(DATA).encode()).hexdigest()[:18]
+    server = QLocalServer(app)
+    server.setSocketOptions(QLocalServer.UserAccessOption)
+    from PySide6.QtCore import QLockFile
+    DATA.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(DATA / "studio.lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        client = QLocalSocket()
+        client.connectToServer(key)
+        client.waitForConnected(1200)
+        return
+    server.listen(key)
     window = Window()
+    def wake():
+        while server.hasPendingConnections():
+            server.nextPendingConnection().deleteLater()
+        window.restore_window()
+    server.newConnection.connect(wake)
     window.show()
     sys.exit(app.exec())

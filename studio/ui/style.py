@@ -13,6 +13,11 @@ LINE = "#dfe7e9"
 
 # A 24 px grid keeps the outlines optically aligned on mixed DPI screens.
 PATHS = {
+    "star": "M12 3l3 6 6 .9-4.5 4.4 1 6.2L12 17.6l-5.5 2.9 1-6.2L3 9.9 9 9z",
+    "favorite": "M12 3l3 6 6 .9-4.5 4.4 1 6.2L12 17.6l-5.5 2.9 1-6.2L3 9.9 9 9z",
+    "list": "M4 6h1M4 12h1M4 18h1M9 6h11M9 12h11M9 18h11",
+    "edit": "M3 21l5-1L21 7l-4-4L4 16zM14 6l4 4",
+    "grip": "M9 6h.1M15 6h.1M9 12h.1M15 12h.1M9 18h.1M15 18h.1",
     "download": "M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4",
     "library": "M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v6H3z M14 15h7v6h-7z",
     "queue": "M4 5h16M4 11h10M4 17h7M16 14l5 3-5 3z",
@@ -53,7 +58,7 @@ PATHS = {
 @lru_cache(maxsize=256)
 def icon(name, color=MID):
     weight = 3.4 if name in ("more", "pause", "mark") else 1.85
-    fill = color if name == "play" else "none"
+    fill = color if name in ("play", "favorite") else "none"
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="{fill}" stroke="{color}" stroke-width="{weight}" stroke-linecap="round" stroke-linejoin="round" d="{PATHS[name]}"/></svg>'
     image = QPixmap(72, 72)
     image.fill(Qt.transparent)
@@ -73,6 +78,10 @@ def font(size, bold=False):
 
 QSS = """
 QWidget { color:#152932; font-family:"Segoe UI"; font-size:14px; }
+QFrame#selectedCard {background:#e0f7ee; border:1px solid #62cbb1; border-radius:13px;}
+QListWidget#jobs {background:transparent; padding:0; border:0; outline:none;}
+QListWidget#jobs::item {padding:0; border:0; background:transparent;}
+QListWidget#jobs::item:selected {background:#dff7ef;}
 QWidget#window, QDialog {background:#f6f8f9;}
 QScrollArea, QScrollArea > QWidget > QWidget, QStackedWidget { background:transparent; border:0; }
 QFrame#side {background:white; border-right:1px solid #e4e9eb;}

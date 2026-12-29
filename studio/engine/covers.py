@@ -102,6 +102,18 @@ def local_cover(item, cache):
     return b"", duration, width, height
 
 
+def motion_frames(control, item, duration):
+    """Decode at most 12 small, silent frames after a deliberate hover."""
+    control.check()
+    offset = min(20, duration * .2)
+    cmd = [tool("ffmpeg"), "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
+           "-threads", "2", "-ss", str(offset), "-i", str(item.path), "-t", "3", "-an",
+           "-vf", "fps=4,scale=288:162:force_original_aspect_ratio=decrease,pad=288:162:(ow-iw)/2:(oh-ih)/2",
+           "-frames:v", "12", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          timeout=7, creationflags=HIDDEN).stdout
+
+
 def prune(cache):
     if not cache.is_dir():
         return
